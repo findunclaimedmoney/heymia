@@ -1,4 +1,5 @@
 import { zacChristmasBeats } from "./imagine.js";
+import { MIA_KNOWLEDGE } from "./knowledge.js";
 const PRIMARY = "gemini-3.8-flash";
 const FALLBACKS = ["gemini-3.6-flash", "gemini-2.5-flash"];
 const WORKERS_AI_MODELS = [
@@ -517,6 +518,76 @@ function openaiTools() {
   });
 }
 
+
+export async function claudeAssistant(env, { messages, system, helpers, context, step, forceTool }) {
+  const note = typeof step === "function" ? step : () => {};
+  const key = env.ANTHROPIC_API_KEY || env.CLAUDE_API_KEY;
+  if (!key) return { ok: false, error: "ANTHROPIC_API_KEY not set" };
+  const model = env.CLAUDE_MODEL || "claude-sonnet-5-5";
+  note("note", "Asked Claude");
+  const msgs = [];
+  for (const m of (messages || []).slice(-16)) {
+    const role = m.role === "assistant" || m.role === "model" ? "assistant" : "user";
+    const text = String(m.content || "").trim();
+    if (!text) continue;
+    if (msgs.length && msgs[msgs.length - 1].role === role) msgs[msgs.length - 1].content += "\n\n" + text;
+    else msgs.push({ role, content: text });
+  }
+  while (msgs.length && msgs[0].role !== "user") msgs.shift();
+  if (!msgs.length) msgs.push({ role: "user", content: "Hello" });
+  const tools = helpers && helpers.runTool
+    ? openaiTools().map((t) => ({ name: t.function.name, description: t.function.description, input_schema: t.function.parameters }))
+    : [];
+  let lastSite = null;
+  for (let round = 0; round < 8; round++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model,
+        max_tokens: 8000,
+        system: system + (context ? "\n\n" + context : ""),
+        messages: msgs,
+        ...(tools.length ? { tools, tool_choice: forceTool && round === 0 ? { type: "any" } : { type: "auto" } } : {}),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const raw = (data.error && (data.error.message || data.error.type)) || data.message || "";
+      const msg = "Anthropic HTTP " + res.status + (raw ? ": " + String(raw).slice(0, 300) : "");
+      note("error", msg);
+      return { ok: false, error: msg };
+    }
+    const blocks = Array.isArray(data.content) ? data.content : [];
+    const calls = blocks.filter((b) => b.type === "tool_use");
+    if (!calls.length) {
+      const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
+      if (!text) {
+        note("error", "Claude returned empty");
+        return { ok: false, error: "Claude returned empty" };
+      }
+      note("note", "Claude answered");
+      return { ok: true, text, model, site: lastSite };
+    }
+    note("note", "Claude asked for " + calls.length + " tool" + (calls.length === 1 ? "" : "s"));
+    msgs.push({ role: "assistant", content: blocks });
+    const results = [];
+    for (const call of calls) {
+      let result;
+      if (data.stop_reason === "max_tokens") {
+        result = { error: "tool arguments were cut off. Call again with a more compact html (under 5000 characters, minimal CSS)." };
+      } else {
+        try { result = await helpers.runTool(call.name, call.input || {}); }
+        catch (err) { result = { error: String((err && err.message) || err) }; }
+      }
+      if (result && result.url) lastSite = result;
+      results.push({ type: "tool_result", tool_use_id: call.id, content: JSON.stringify(result || {}) });
+    }
+    msgs.push({ role: "user", content: results });
+  }
+  return { ok: false, error: "Claude used all 8 tool rounds without finishing" };
+}
+
 export async function grokAssistant(env, { messages, system, helpers, context, step, forceTool }) {
   const note = typeof step === "function" ? step : () => {};
   const key = env.XAI_API_KEY || env.GROK_API_KEY;
@@ -648,7 +719,8 @@ export async function handleAgentChat(env, body, helpers) {
     const pending = clips.some((c) => c && c.status !== "done" && c.status !== "failed" && c.ok !== false);
     return { reply, response: reply, agent, trace, worked_ms: Date.now() - started, pending, ...extra };
   }
-  const system = getSystemPrompt(agent === "jess" || agent === "Jess" ? "Jess" : "Mia") + (body.yearMemory || "");
+  const isJess = agent === "jess" || agent === "Jess";
+  const system = getSystemPrompt(isJess ? "Jess" : "Mia") + (isJess ? "" : "\n\nKNOWLEDGE (always true, use it in every reply):" + MIA_KNOWLEDGE) + (body.yearMemory || "");
   let filesNote = "";
   const lastUser = String(messages.filter((m) => m.role !== "assistant").at(-1)?.content || "");
   if (/\b(file|vault|folder|project|upload)\b/i.test(lastUser)) {
@@ -750,6 +822,20 @@ export async function handleAgentChat(env, body, helpers) {
 
   const isAction = /\b(design|create|make|build|publish)\b[^.?!]{0,30}\b(web\s?site|landing\s?page|web\s?page|microsite|site)\b/i.test(lastUser) || /\b(mint|convert|organi[sz]e|publish|deploy|seed)\b/i.test(lastUser);
   if (isAction) payload.toolConfig = { functionCallingConfig: { mode: "ANY" } };
+  const claudeKey = env.ANTHROPIC_API_KEY || env.CLAUDE_API_KEY;
+  if (claudeKey) {
+    const cl = await claudeAssistant(env, {
+      messages,
+      system: system + designerNote,
+      helpers: tracked,
+      step,
+      forceTool: isAction,
+      context: filesNote + (body.context ? "\n" + body.context : ""),
+    });
+    if (cl.ok) return pack(cl.text, { model: cl.model, claude: true, site: cl.site });
+    lastErr = cl.error;
+    step("note", "Claude did not finish. Trying Grok.");
+  }
   const grok = await grokAssistant(env, {
     messages,
     system: system + designerNote,
