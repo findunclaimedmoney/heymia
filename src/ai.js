@@ -1,5 +1,3 @@
-
-
 import { zacChristmasBeats } from "./imagine.js";
 const PRIMARY = "gemini-3.8-flash";
 const FALLBACKS = ["gemini-3.6-flash", "gemini-2.5-flash"];
@@ -531,10 +529,11 @@ export async function grokAssistant(env, { messages, system, helpers, context, s
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const msg = data.error?.message || "xAI HTTP " + res.status;
+      const raw = typeof data.error === "string" ? data.error : (data.error && data.error.message) || data.message || data.code || (Object.keys(data).length ? JSON.stringify(data) : "");
+      const msg = "xAI HTTP " + res.status + (raw ? ": " + String(raw).slice(0, 300) : "");
       note("error", msg);
       if (res.status === 403) {
-        return { ok: false, error: "Grok 403: XAI_API_KEY is set but xAI has no credits. Add balance at console.x.ai — Mia stays on Gemini until then." };
+        return { ok: false, error: "Grok 403 credits: " + msg };
       }
       return { ok: false, error: msg };
     }
@@ -647,7 +646,7 @@ export async function handleAgentChat(env, body, helpers) {
     return pack(rec.message + "\n" + rec.download, { model: "grok-4.5", image: rec, tools: true });
   }
 
-  const wantsSite = /\b(web\s?site|landing\s?page|web\s?page|microsite|build me a site|design (a |the )?site|create (a |the )?site|publish (a |the )?site)\b/i.test(lastUser);
+  const wantsSite = /\b(web\s?site|landing\s?page|web\s?page|microsite|build me a site|(design|create|make|build) (a |the |me a )?(web\s?)?site|publish (a |the )?(web\s?)?site)\b/i.test(lastUser);
   const wantsGrok = /\b(grok|troubleshoot|debug this|why (is|isn't|does|did)|form.?boundary|error 1014)\b/i.test(lastUser);
   const thread = messages.map((m) => String(m.content || "")).join("\n");
   const wantsClip = /\b(clip|video|animation|animated|song)\b/i.test(lastUser) && /\b(create|make|render|generate|film|produce)\b/i.test(lastUser);
@@ -679,7 +678,7 @@ export async function handleAgentChat(env, body, helpers) {
     );
   }
 
-  const zacStory = /zac|santa|christmas|ipad|job-/i.test(thread);
+  const zacStory = /zac|santa|christmas|ipad|job-/i.test(lastUser) || ((asksClip || addedCredit) && /zac|santa|christmas|ipad|job-/i.test(thread));
 
   if (tracked.runTool && zacStory && (wantsClip || (asksClip && mentionsClip) || addedCredit)) {
     step("search", "Checking clip jobs with the video engine");
@@ -730,7 +729,7 @@ export async function handleAgentChat(env, body, helpers) {
   let lastErr = null;
   let lastToolSite = null;
 
-  const isAction = wantsSite || /\b(mint|convert|organi[sz]e|publish|deploy|seed)\b/i.test(lastUser);
+  const isAction = /\b(design|create|make|build|publish)\b[^.?!]{0,30}\b(web\s?site|landing\s?page|web\s?page|microsite|site)\b/i.test(lastUser) || /\b(mint|convert|organi[sz]e|publish|deploy|seed)\b/i.test(lastUser);
   if (isAction) payload.toolConfig = { functionCallingConfig: { mode: "ANY" } };
   const grok = await grokAssistant(env, {
     messages,
