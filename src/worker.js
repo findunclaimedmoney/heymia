@@ -20,7 +20,7 @@ import { partnerHtml, PARTNER } from "./partner.js";
 import { fanHtml, makeFanClip } from "./fan.js";
 import { cut2Html } from "./cut2.js";
 
-const VERSION = "4.9.32";
+const VERSION = "4.9.33";
 const SANDBOX_MALE = "dd73ea75-1218-4ef3-92ce-606d5f7fbc0a";
 const FEMALE_AVATAR = "09919247-f4b2-45d8-a75e-86fc2fceaebf";
 
@@ -145,6 +145,33 @@ async function listR2Files(env, prefix = "") {
     category: o.key.startsWith("ui/") ? "ui" : o.key.startsWith("sites/") ? "sites" : o.key.startsWith("projects/") ? "project" : "vault",
     project: classifyProject(o.key, o.key.split("/").pop()),
   }));
+}
+
+
+async function loadKnowledgeVault(env) {
+  if (!vaultBound(env)) return "";
+  const out = [];
+  try {
+    const obj = await env.VAULT.get("files/heymia-memory.json");
+    if (obj) {
+      const data = JSON.parse(await obj.text());
+      for (const k of (data.knowledge || []).slice(0, 30)) {
+        if (k && k.text) out.push("- " + String(k.text).replace(/\s+/g, " ").slice(0, 1200));
+      }
+    }
+  } catch {}
+  try {
+    for (const prefix of ["knowledge/", "files/knowledge/"]) {
+      const listed = await env.VAULT.list({ prefix, limit: 12 });
+      for (const o of listed.objects || []) {
+        if (!/\.(md|txt|json|csv|log)$/i.test(o.key) || o.size > 200 * 1024) continue;
+        const f = await env.VAULT.get(o.key);
+        if (f) out.push("[" + o.key.split("/").pop() + "] " + (await f.text()).replace(/\s+/g, " ").slice(0, 3500));
+      }
+    }
+  } catch {}
+  if (!out.length) return "";
+  return "\nKnowledge John added (always true, use it):\n" + out.join("\n").slice(0, 14000) + "\n";
 }
 
 const LAST_DEPLOY_KEY = "deploy/last.json";
@@ -347,11 +374,12 @@ async function statusPayload(env) {
     status: "ok",
     service: "heymia",
     version: VERSION,
-    ai_model: (env.XAI_API_KEY || env.GROK_API_KEY) ? "grok-4.5" : (env.GEMINI_MODEL || "gemini-3.8-flash"),
+    ai_model: (env.ANTHROPIC_API_KEY || env.CLAUDE_API_KEY) ? (env.CLAUDE_MODEL || "claude-sonnet-5-5") : (env.XAI_API_KEY || env.GROK_API_KEY) ? "grok-4.5" : (env.GEMINI_MODEL || "gemini-3.8-flash"),
     vault,
     last_deploy: await currentDeploy(env),
     ai: env.AI ? "bound" : "missing",
     gemini: env.GEMINI_API_KEY || env.GEMINI ? "set" : "unset",
+    claude: env.ANTHROPIC_API_KEY || env.CLAUDE_API_KEY ? "set" : "unset",
     grok: env.XAI_API_KEY || env.GROK_API_KEY ? "set" : "unset",
     huggingface: hfToken(env) ? "set" : "unset",
     liveavatar: env.LIVEAVATAR_API_KEY || env.LIVEAVATAR ? "set" : "unset",
@@ -650,6 +678,7 @@ export default {
         try {
           const q = String((lastIncoming.filter((m) => m.role !== "assistant").at(-1) || {}).content || "");
           body.yearMemory = await yearBrief(env, agent, q);
+          body.yearMemory += await loadKnowledgeVault(env);
         } catch {}
         if (body.stream) {
           const encoder = new TextEncoder();
