@@ -50,7 +50,7 @@ const TOOLS = [
             style: { type: "STRING", description: "ink | light | ocean | gold | forest" },
             industry: { type: "STRING", description: "studio | agency | restaurant | saas | portfolio | legal" },
             slug: { type: "STRING" },
-            html: { type: "STRING", description: "Optional full HTML. If omitted a designed page is generated." },
+            html: { type: "STRING", description: "REQUIRED in practice: the complete single-file HTML page (doctype, inline CSS, responsive). Write real sections with real copy for this business: nav, hero, services, about, gallery or portfolio, pricing or packages, testimonials, contact/booking CTA, footer. Inline CSS only, no external images, under about 7000 characters." },
           },
           required: ["name", "brief"],
         },
@@ -561,7 +561,7 @@ export async function grokAssistant(env, { messages, system, helpers, context, s
       try { args = JSON.parse(call.function?.arguments || "{}"); } catch { parseFailed = true; }
       let result;
       if (parseFailed) {
-        result = { error: "tool arguments were cut off or invalid JSON. Call again with shorter arguments (omit html so the site is generated)." };
+        result = { error: "tool arguments were cut off or invalid JSON. Call again with the same call but a more compact html (under 5000 characters, minimal CSS)." };
       } else if (helpers && helpers.runTool) {
         try { result = await helpers.runTool(call.function?.name, args); }
         catch (err) { result = { error: String((err && err.message) || err) }; }
@@ -714,7 +714,7 @@ export async function handleAgentChat(env, body, helpers) {
   if (!contents.length) contents.push({ role: "user", parts: [{ text: "Hello" }] });
 
   const designerNote = wantsSite
-    ? "\n\nThe user wants a website. Call design_site now with a strong name, brief, style and industry inferred from their words."
+    ? "\n\nThe user wants a website. Call design_site now. Always pass html: write the complete page yourself with real copy and sections for this business (nav, hero, services, about, gallery/portfolio, packages/pricing, testimonials, contact or booking CTA, footer), responsive, inline CSS, dark or light to suit the brand, no external images, compact (under about 7000 characters). Also pass name, brief, style, industry. Never rely on the default template."
     : "";
 
   const payload = {
@@ -733,7 +733,7 @@ export async function handleAgentChat(env, body, helpers) {
   if (isAction) payload.toolConfig = { functionCallingConfig: { mode: "ANY" } };
   const grok = await grokAssistant(env, {
     messages,
-    system,
+    system: system + designerNote,
     helpers: tracked,
     step,
     forceTool: isAction,
