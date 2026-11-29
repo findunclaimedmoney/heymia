@@ -1,3 +1,5 @@
+
+
 import { zacChristmasBeats } from "./imagine.js";
 const PRIMARY = "gemini-3.8-flash";
 const FALLBACKS = ["gemini-3.6-flash", "gemini-2.5-flash"];
@@ -498,7 +500,7 @@ function openaiTools() {
   });
 }
 
-export async function grokAssistant(env, { messages, system, helpers, context, step }) {
+export async function grokAssistant(env, { messages, system, helpers, context, step, forceTool }) {
   const note = typeof step === "function" ? step : () => {};
   const key = env.XAI_API_KEY || env.GROK_API_KEY;
   if (!key) {
@@ -516,15 +518,15 @@ export async function grokAssistant(env, { messages, system, helpers, context, s
   if (msgs.length < 2) msgs.push({ role: "user", content: "Hello" });
   let lastSite = null;
   const thoughts = [];
-  for (let round = 0; round < 4; round++) {
+  for (let round = 0; round < 8; round++) {
     const res = await fetch("https://api.x.ai/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
       body: JSON.stringify({
         model: "grok-4.5",
-        max_tokens: 1200,
+        max_tokens: 8000,
         messages: msgs,
-        ...(helpers && helpers.runTool ? { tools: openaiTools() } : {}),
+        ...(helpers && helpers.runTool ? { tools: openaiTools(), tool_choice: forceTool && round === 0 ? "required" : "auto" } : {}),
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -556,10 +558,17 @@ export async function grokAssistant(env, { messages, system, helpers, context, s
     msgs.push({ role: "assistant", content: msg.content || "", tool_calls: calls });
     for (const call of calls) {
       let args = {};
-      try { args = JSON.parse(call.function?.arguments || "{}"); } catch {}
-      const result = helpers && helpers.runTool
-        ? await helpers.runTool(call.function?.name, args)
-        : { error: "no tools" };
+      let parseFailed = false;
+      try { args = JSON.parse(call.function?.arguments || "{}"); } catch { parseFailed = true; }
+      let result;
+      if (parseFailed) {
+        result = { error: "tool arguments were cut off or invalid JSON. Call again with shorter arguments (omit html so the site is generated)." };
+      } else if (helpers && helpers.runTool) {
+        try { result = await helpers.runTool(call.function?.name, args); }
+        catch (err) { result = { error: String((err && err.message) || err) }; }
+      } else {
+        result = { error: "no tools" };
+      }
       if (result && result.url) lastSite = result;
       msgs.push({
         role: "tool",
@@ -644,6 +653,7 @@ export async function handleAgentChat(env, body, helpers) {
   const wantsClip = /\b(clip|video|animation|animated|song)\b/i.test(lastUser) && /\b(create|make|render|generate|film|produce)\b/i.test(lastUser);
   const asksClip = /\b(where|completed|complete|when will|imaginary|can.?t see|status)\b/i.test(lastUser);
   const addedCredit = /credit/i.test(lastUser);
+  const mentionsClip = /\b(clip|clips|video|part|parts|render|rendering|job|jobs|zac|short)\b/i.test(lastUser);
   const secMatch = lastUser.match(/\b(30|45|60|75|90)\b/);
   const wantsShort = /\banimat/i.test(lastUser) && /\b(make|create|render|generate)\b/i.test(lastUser) && (secMatch || /\b(short|video|film|clip)\b/i.test(lastUser));
   if (wantsShort) {
@@ -671,7 +681,7 @@ export async function handleAgentChat(env, body, helpers) {
 
   const zacStory = /zac|santa|christmas|ipad|job-/i.test(thread);
 
-  if (tracked.runTool && zacStory && (wantsClip || asksClip || addedCredit)) {
+  if (tracked.runTool && zacStory && (wantsClip || (asksClip && mentionsClip) || addedCredit)) {
     step("search", "Checking clip jobs with the video engine");
     const listed = await tracked.runTool("refresh_clip_jobs", {});
     const jobs = ((listed && listed.jobs) || []).filter((j) => /last bar|zac/i.test(j.title || ""));
@@ -720,18 +730,21 @@ export async function handleAgentChat(env, body, helpers) {
   let lastErr = null;
   let lastToolSite = null;
 
+  const isAction = wantsSite || /\b(mint|convert|organi[sz]e|publish|deploy|seed)\b/i.test(lastUser);
+  if (isAction) payload.toolConfig = { functionCallingConfig: { mode: "ANY" } };
   const grok = await grokAssistant(env, {
     messages,
     system,
     helpers: tracked,
     step,
+    forceTool: isAction,
     context: filesNote + (body.context ? "\n" + body.context : ""),
   });
   if (grok.ok) return pack(grok.text, { model: grok.model || "grok-4.5", grok: true, site: grok.site, thoughts: grok.thoughts || "" });
   lastErr = grok.error;
 
   const grokKey = env.XAI_API_KEY || env.GROK_API_KEY;
-  if (grokKey && grok.error && !/403|credit/i.test(String(grok.error))) {
+  if (grokKey && grok.error && !/403|credit/i.test(String(grok.error)) && !geminiKey && !(env.AI && typeof env.AI.run === "function")) {
     return pack("Grok 4.5: " + grok.error, { model: "grok-4.5", grok: false, error: grok.error });
   }
 
@@ -742,6 +755,7 @@ export async function handleAgentChat(env, body, helpers) {
         let data = await runGemini(geminiKey, model, payload);
         for (let i = 0; i < 4; i++) {
           const calls = callsFromCandidate(data);
+          if (i > 0 && payload.toolConfig) delete payload.toolConfig;
           if (!calls.length) {
             const reply = textFromCandidate(data);
             if (reply) return pack(reply, { model, tools: i > 0, site: lastToolSite });
@@ -758,6 +772,7 @@ export async function handleAgentChat(env, body, helpers) {
             { role: "model", parts: calls.map((c) => ({ functionCall: c })) },
             { role: "user", parts: fnParts },
           ];
+          delete payload.toolConfig;
           data = await runGemini(geminiKey, model, payload);
         }
         const reply = textFromCandidate(data);
